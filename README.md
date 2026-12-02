@@ -60,7 +60,7 @@ Visit <a href="/database/">/database</a> for information about the offline addre
 python3 update_database.py
 ```
 
-Downloads the latest funded-address list from addresses.loyce.club, writes it to `database/<MM_DD_YYYY>/` split into files of at most 17.5 MB, and points the `DATABASE` line in `mnemonic-calculator.py` at the new folder. Only `1...`, `3...` and `bc1q...` addresses are kept, because the calculator ignores other types. Older database folders are left in place. Optional arguments: `url=<.txt.gz URL>`, `chunk_mb=<n>` (under 50) and `all=1` to keep every address type.
+Finds the latest funded-address list on addresses.loyce.club (plain `.txt.gz` or `address<TAB>balance` `.tsv.gz`), downloads it, writes it to `database/<MM_DD_YYYY>/` split into files of at most 17.5 MB, and points the `DATABASE` line in `mnemonic-calculator.py` at the new folder. Only `1...`, `3...` and `bc1q...` addresses are kept, because the calculator ignores other types. Older database folders are left in place. Optional arguments: `url=<.txt.gz URL>`, `chunk_mb=<n>` (under 50) and `all=1` to keep every address type.
 
 # Parameters
 

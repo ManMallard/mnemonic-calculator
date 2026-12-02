@@ -15,9 +15,12 @@ import os
 import re
 import shutil
 import sys
+import urllib.parse
 import urllib.request
 
-DEFAULT_URL = 'http://addresses.loyce.club/Bitcoin_addresses_LATEST.txt.gz'
+SITE = 'http://addresses.loyce.club/'
+# Used only if the file can't be found from the site's index page.
+FALLBACK_URL = SITE + 'blockchair_bitcoin_addresses_and_balance_LATEST.tsv.gz'
 CALCULATOR = 'mnemonic-calculator.py'
 DATABASE_ROOT = 'database'
 
@@ -28,7 +31,7 @@ def is_supported_address(address):
 
 
 def parse_args(argv):
-    args = {'url': DEFAULT_URL, 'chunk_mb': 17.5, 'all': 0}
+    args = {'url': '', 'chunk_mb': 17.5, 'all': 0}
     for arg in argv:
         key, sep, value = arg.partition('=')
         if not sep or key not in args:
@@ -61,6 +64,32 @@ def split_suffix(n):
     return suffix
 
 
+def open_url(url):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'mnemonic-calculator'}))
+
+
+def find_latest_url():
+    """Pick the newest address list linked from the site's index page."""
+    try:
+        with open_url(SITE) as response:
+            page = response.read().decode('utf-8', errors='replace')
+    except Exception as error:
+        print('Could not read ' + SITE + ' (' + str(error) + '); trying ' + FALLBACK_URL)
+        return FALLBACK_URL
+    links = re.findall(r'href="([^"]+\.gz)"', page, flags=re.IGNORECASE)
+    links = [urllib.parse.urljoin(SITE, link) for link in links]
+    # Prefer the bitcoin "LATEST" file, then any bitcoin address list.
+    for test in (lambda l: 'latest' in l.lower() and 'bitcoin' in l.lower() and 'cash' not in l.lower(),
+                 lambda l: 'bitcoin' in l.lower() and 'address' in l.lower() and 'cash' not in l.lower()):
+        matches = [link for link in links if test(link)]
+        if matches:
+            return matches[0]
+    print('No address list found on ' + SITE + '; trying ' + FALLBACK_URL)
+    if links:
+        print('Links on the page: ' + ', '.join(links))
+    return FALLBACK_URL
+
+
 def download_and_split(url, out_dir, chunk_bytes, keep_all):
     print('downloading ' + url)
     request = urllib.request.Request(url, headers={'User-Agent': 'mnemonic-calculator'})
@@ -71,8 +100,10 @@ def download_and_split(url, out_dir, chunk_bytes, keep_all):
     with urllib.request.urlopen(request) as response:
         lines = io.TextIOWrapper(gzip.GzipFile(fileobj=response), encoding='ascii', errors='replace')
         for line in lines:
-            address = line.strip()
-            if not address:
+            # Plain lists have one address per line; .tsv lists have
+            # "address<TAB>balance" and a header line.
+            address = line.split('\t', 1)[0].strip()
+            if not address or address == 'address':
                 continue
             if not keep_all and not is_supported_address(address):
                 skipped += 1
@@ -120,9 +151,10 @@ def main():
     shutil.rmtree(temp_dir, ignore_errors=True)
     os.makedirs(temp_dir)
 
+    url = args['url'] or find_latest_url()
     try:
         kept, skipped, files = download_and_split(
-            args['url'], temp_dir, int(args['chunk_mb'] * 1_000_000), args['all'])
+            url, temp_dir, int(args['chunk_mb'] * 1_000_000), args['all'])
     except Exception as error:
         shutil.rmtree(temp_dir, ignore_errors=True)
         print('Download failed: ' + str(error))
