@@ -155,7 +155,7 @@ execute 'python3 mnemonic-calculator.py time=1', the output will be the time it 
 Quick start: run command 'python3 mnemonic-calculator.py'
 
 By default this program runs with parameters:
-python3 mnemonic-calculator.py verbose=0 substring=8 unwrapped=1 nosave=0
+python3 mnemonic-calculator.py verbose=0 substring=8 unwrapped=0 nosave=0
 
 verbose: must be 0 or 1. If 1, then every bitcoin address that gets bruteforced will be printed to the terminal. This has the potential to slow the program down. An input of 0 will not print anything to the terminal and the bruteforcing will work silently. By default verbose is 0.
 
@@ -173,7 +173,7 @@ coin: only "BTC" is currently supported
 
 max_size: stop once addresses.txt reaches this size. Plain bytes or a KB/MB/GB suffix, e.g. max_size=500MB. Default 0 = run forever.
 
-unwrapped: must be 0 or 1, default 1. If 1, the raw 20-byte hash160 (40 hex characters) is written to addresses.txt instead of the Base58Check P2PKH address, and the wrapping step is skipped. If 0, normal 1... addresses are written.
+unwrapped: must be 0 or 1, default 0. If 0, normal 1... addresses are written. If 1, the raw 20-byte hash160 (40 hex characters) is written to addresses.txt instead of the Base58Check P2PKH address, and the wrapping step is skipped.
 
 triedvalues: accepted for backwards compatibility but unused''')
 
@@ -195,7 +195,7 @@ if __name__ == '__main__':
         'wordcount': 24,
         'coin': 'BTC',
         'max_size': 0,  # 0 = run forever; otherwise max addresses.txt size in bytes
-        'unwrapped': 1,  # 1 = write raw hash160 hex; 0 = write Base58Check address
+        'unwrapped': 0,  # 0 = write Base58Check address; 1 = write raw hash160 hex
         'nosave': 0,  # 1 = do not write addresses.txt at all
     }
 

@@ -30,7 +30,7 @@ python3 mnemonic-calculator.py
 
 The program continuously generates random BIP39 mnemonic phrases (12, 15, 18, 21 or 24 words; 24 by default) in a configurable language. Each mnemonic is passed through `bip_utils.Bip39SeedGenerator` to derive a seed, which is then fed into `hdwallet` to derive the wallet's key pair.
 
-By default (`unwrapped=1`) the program skips the Base58Check wrapping step and works directly with the raw **hash160** of the public key (20 bytes, 40 hex characters). This is the value a P2PKH address encodes, so nothing is lost, and it saves an encoding step per generated key. With `unwrapped=0` the normal `1...` P2PKH address is used instead.
+By default (`unwrapped=0`) the program derives the normal `1...` P2PKH address. With `unwrapped=1` it skips the Base58Check wrapping step and works directly with the raw **hash160** of the public key (20 bytes, 40 hex characters). This is the value a P2PKH address encodes, so nothing is lost, and it saves an encoding step per generated key.
 
 A pre-calculated offline database of funded Bitcoin addresses is included in this project. At startup the `1...` (P2PKH) addresses are loaded; in unwrapped mode each one is decoded back to its hash160 once, at load time, and addresses with an invalid checksum are skipped. Only the last `substring` characters of each entry are kept in memory.
 
@@ -57,8 +57,8 @@ Generates a single address, prints how long it took, then exits. Used for speed 
 **verbose**: `0` or `1` (default `0`)  
 When `1`, every generated Bitcoin address is printed to the terminal. May slow the program down. When `0`, runs silently.
 
-**unwrapped**: `0` or `1` (default `1`)  
-When `1`, the raw hash160 (40 hex characters) is written to `addresses.txt` and compared against the database, skipping Base58Check encoding. When `0`, standard `1...` P2PKH addresses are used.
+**unwrapped**: `0` or `1` (default `0`)  
+When `0`, standard `1...` P2PKH addresses are used. When `1`, the raw hash160 (40 hex characters) is written to `addresses.txt` and compared against the database, skipping Base58Check encoding.
 
 **substring**: integer, 1–40 when `unwrapped=1`, 1–26 when `unwrapped=0` (default `8`)  
 Only the last `<substring>` characters of each database entry are kept in memory, reducing RAM usage. Smaller values use less memory but produce more false positives (each is re-checked against the full database files, so they cost time, not correctness). The false-negative rate is unaffected.
@@ -87,21 +87,21 @@ Arguments must be in `key=value` form; anything else prints the help text and ex
 
 Default run:
 ```
-python3 mnemonic-calculator.py verbose=0 substring=8 unwrapped=1 nosave=0 language=english wordcount=24 coin=BTC max_size=0
+python3 mnemonic-calculator.py verbose=0 substring=8 unwrapped=0 nosave=0 language=english wordcount=24 coin=BTC max_size=0
 ```
 
 # Expected Output
 
-Unless `nosave=1`, every generated mnemonic and its hash160 (default, `unwrapped=1`) is appended to `addresses.txt`:
-
-```
-word1 word2 word3 ... word24, 62e907b15cbf27d5425399ebf6f0fb50ebb88f18
-```
-
-With `unwrapped=0`, the standard address is written instead:
+Unless `nosave=1`, every generated mnemonic and its address (default, `unwrapped=0`) is appended to `addresses.txt`:
 
 ```
 word1 word2 word3 ... word24, 1ExampleBitcoinAddress
+```
+
+With `unwrapped=1`, the hash160 is written instead:
+
+```
+word1 word2 word3 ... word24, 62e907b15cbf27d5425399ebf6f0fb50ebb88f18
 ```
 
 If a funded address is confirmed, the following is appended to `mnemonic.txt` (the address is always written in its wrapped `1...` form):
