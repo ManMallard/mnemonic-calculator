@@ -296,12 +296,14 @@ def main(database, args, lock, counter):
         for entry in entries:
             if entry['value'][-args['substring']:] not in database:
                 continue
-            print('Potential match:', entry['path'], entry['value'])
             # The database stores wrapped addresses, so wrap only for confirmation.
             full_address = (wrap_address(entry['value'], entry['address_type'])
                             if args['unwrapped'] else entry['value'])
-            if confirm_match(full_address):
-                print('Match!\n')
+            matched = confirm_match(full_address)
+            # One print call per line, so output from parallel workers doesn't interleave.
+            print('Potential match:', entry['path'], entry['value'],
+                  '- Match!\n' if matched else '- no match')
+            if matched:
                 with lock:
                     with open('mnemonic.txt', 'a') as mnemonic_file:
                         mnemonic_file.write(
