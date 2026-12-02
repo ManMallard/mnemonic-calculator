@@ -54,6 +54,14 @@ The program uses `multiprocessing.Process()` to run one worker per CPU core. All
 
 Visit <a href="/database/">/database</a> for information about the offline address database.
 
+# Updating The Database
+
+```
+python3 update_database.py
+```
+
+Finds the latest funded-address list on addresses.loyce.club (plain `.txt.gz` or `address<TAB>balance` `.tsv.gz`), downloads it, writes it to `database/<MM_DD_YYYY>/` split into files of at most 17.5 MB, and points the `DATABASE` line in `mnemonic-calculator.py` at the new folder. Only `1...`, `3...` and `bc1q...` addresses are kept, because the calculator ignores other types. Older database folders are left in place. Optional arguments: `url=<.txt.gz URL>`, `chunk_mb=<n>` (under 50) and `all=1` to keep every address type.
+
 # Parameters
 
 All parameters are passed as `key=value` pairs.
@@ -63,6 +71,22 @@ Prints a short explanation of the parameters, then exits.
 
 **time**: `python3 mnemonic-calculator.py time=1`  
 Generates one mnemonic and its default addresses, prints how long it took, then exits. Used for speed testing.
+
+**verifyaddress**: path to a file (no default)  
+`python3 mnemonic-calculator.py verifyaddress=myaddresses.txt`  
+Reads that file line by line and reports, for each address in it, whether it appears in the database, then exits. No mnemonics are generated and nothing is written to disk.
+
+Every line is split on commas and whitespace, so a plain list of addresses works, as do the `addresses.txt` and `output.txt` files this program writes — mnemonic words and `N:` line numbers are simply skipped. Anything after a `#` is a comment. Legacy `1...`, wrapped SegWit `3...` and native SegWit `bc1q...` addresses are accepted (uppercase bech32 too), as are raw 40-character hash160s from `unwrapped=1` output, which are checked against all three addresses they can encode. Addresses that look like an address but fail to decode — a bad checksum, or an unsupported type such as Taproot `bc1p...` — are reported as skipped. Duplicates are checked once.
+
+The database is streamed file by file instead of being loaded into memory, and the scan stops as soon as every address is accounted for, so this runs in constant memory on a database of any size. A full pass over the included 1.6 GB database takes about a minute.
+
+```
+verifying 3 address(es) from myaddresses.txt against database/11_13_2022/...
+1111111111111111111114oLvT2 - FOUND in database_aa
+d74de95f65799793f16b91ed8a152110652d3ec0 - FOUND in database_bl (as 1LdRcdxfbSnmCYYNdeYpUnztiYzVfBEQeC)
+bc1qc2whyls7mz7k9gy8dfx59urthsunz6l5t98zx5 - not in database
+2 of 3 address(es) found
+```
 
 **verbose**: `0` or `1` (default `0`)  
 When `1`, every derived Bitcoin address is printed to the terminal with its derivation path. May slow the program down. When `0`, runs silently.
