@@ -57,7 +57,7 @@ def generate_primary_key_and_address(wordcount=24, coin='BTC', verbose=0, langua
         cryptocurrency=Bitcoin,
         hd=BIP32HD,
         network=Bitcoin.NETWORKS.MAINNET,
-        public_key_type='uncompressed',
+        public_key_type='compressed',
     )
     wallet.from_seed(seed=BIP39Seed(seed_hex))
 
