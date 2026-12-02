@@ -17,20 +17,37 @@ from transformers import AutoTokenizer, T5ForConditionalGeneration
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument('query', nargs='*', help='address, or "addr1, addr2, ..." as in output.txt')
-    p.add_argument('--model', default='byt5-addr2mnemonic')
-    p.add_argument('--file', help='read one query per line from this file instead')
-    p.add_argument('--max_new_tokens', type=int, default=320)  # bytes; raise for CJK languages
-    p.add_argument('--num_return', type=int, default=1, help='guesses per query (uses beam search)')
+    p = argparse.ArgumentParser(
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+        description='Run a trained byt5-addr2mnemonic model: address(es) -> predicted mnemonic. '
+                    'Feed the SAME address type(s) the model was trained on with --use.',
+        epilog='examples:\n'
+               '  python predict_byt5.py --model byt5-addr2mnemonic "bc1qexample..."\n'
+               '  python predict_byt5.py --file queries.txt --num_return 5\n'
+               '  type queries.txt | python predict_byt5.py        # stdin, one query per line\n',
+    )
+    p.add_argument('query', nargs='*',
+                  help='one address, or "addr1, addr2, ..." exactly as an output.txt line reads. '
+                       'Omit to read queries from --file or stdin')
+    p.add_argument('--model', default='byt5-addr2mnemonic',
+                  help='path to the trained model directory (train_byt5.py --out_dir)')
+    p.add_argument('--file',
+                  help='read one query per line from this file instead of the command line')
+    p.add_argument('--max_new_tokens', type=int, default=320,
+                  help='max output bytes (ByT5 = 1 token/byte); raise for multi-byte languages')
+    p.add_argument('--num_return', type=int, default=1,
+                  help='how many guesses to print per query (beam search when >1)')
     args = p.parse_args()
 
+    # Load the fine-tuned model + its tokenizer, move to GPU if one is present.
     tok = AutoTokenizer.from_pretrained(args.model)
     model = T5ForConditionalGeneration.from_pretrained(args.model)
     model.eval()
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     model.to(device)
 
+    # Three input sources, in priority order: --file, then command-line args,
+    # then stdin (so you can pipe a file in). All are "one query per line".
     if args.file:
         with open(args.file, encoding='utf-8') as f:
             queries = [ln.strip() for ln in f if ln.strip()]
@@ -40,6 +57,8 @@ def main():
         queries = [ln.strip() for ln in sys.stdin if ln.strip()]
 
     for q in queries:
+        # Greedy/beam decode the mnemonic for this address. do_sample=False keeps
+        # it deterministic; num_beams>1 explores alternatives for --num_return.
         ids = tok(q, return_tensors='pt', truncation=True, max_length=256).input_ids.to(device)
         with torch.no_grad():
             out = model.generate(

@@ -123,45 +123,91 @@ def write_offsets(path, off_i, off_o):
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument('--input', default='input.txt')    # mnemonics (target)
-    p.add_argument('--output', default='output.txt')  # addresses (source)
-    p.add_argument('--model', default='google/byt5-small')
-    p.add_argument('--out_dir', default='byt5-addr2mnemonic')
-    p.add_argument('--max_steps', type=int, default=1_000_000)
-    p.add_argument('--batch', type=int, default=16)
-    p.add_argument('--lr', type=float, default=3e-4)
-    p.add_argument('--test_size', type=int, default=5000)   # first N pairs held out
-    p.add_argument('--eval_steps', type=int, default=20000)
-    p.add_argument('--save_steps', type=int, default=20000)
-    p.add_argument('--offset_every', type=int, default=2000)  # how often to persist the offset
-    # Byte limits (ByT5 = 1 token per byte). Defaults fit paths=44,49,84
-    # address_count=1 wordcount=24 English with margin. Raise for more
-    # addresses per line or for CJK languages; the script checks the test set.
-    p.add_argument('--src_len', type=int, default=256)
-    p.add_argument('--tgt_len', type=int, default=320)
-    p.add_argument('--resume', action='store_true')
-    # Precision: --bf16 (default, needs RTX 30xx / A100 or newer) or --no-bf16
-    # for older GPUs and CPU. Don't use fp16 with T5; it goes unstable.
-    p.add_argument('--bf16', action=argparse.BooleanOptionalAction, default=True)
-    # --- End-to-end verification: derive addresses from each predicted mnemonic
-    #     and check it reproduces the target. Must match how the data was made. ---
-    p.add_argument('--calc', default='mnemonic-calculator.py',
-                  help='path to mnemonic-calculator.py (for its derive_addresses)')
-    p.add_argument('--paths', default='44,49,84',
-                  help='paths the data was generated with, in output.txt column order')
-    p.add_argument('--use', default='44,49,84',
-                  help='which address(es) feed the model: path labels (44,49,84) '
-                       'or 1-based positions (1,2,3). e.g. --use 84 for bc1q only')
-    p.add_argument('--address_count', type=int, default=1)
-    p.add_argument('--unwrapped', type=int, default=0)
-    p.add_argument('--verify_n', type=int, default=256,
+    p = argparse.ArgumentParser(
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,  # show defaults in --help
+        description='Fine-tune byt5-small to predict a BIP39 mnemonic from its '
+                    'derived address(es). Reads the numbered input.txt/output.txt '
+                    'written by mnemonic-calculator.py split=1.',
+        epilog='examples:\n'
+               '  # quick sanity run on a GPU without bf16 (e.g. Quadro P6000)\n'
+               '  python train_byt5.py --input input.txt --output output.txt \\\n'
+               '      --calc mnemonic-calculator.py --use 84 --no-bf16 \\\n'
+               '      --max_steps 2000 --eval_steps 500 --save_steps 500 --probe_n 32\n\n'
+               '  # long run, resume after an interruption\n'
+               '  python train_byt5.py --max_steps 1000000 --resume\n',
+    )
+
+    # --- Data files (produced by: mnemonic-calculator.py split=1) ---
+    g = p.add_argument_group('data')
+    g.add_argument('--input', default='input.txt',
+                  help='numbered mnemonics file ("N: word1 ... word24"); the TARGET')
+    g.add_argument('--output', default='output.txt',
+                  help='numbered addresses file ("N: addr44, addr49, addr84"); the SOURCE')
+    g.add_argument('--test_size', type=int, default=5000,
+                  help='first N pairs are held out as the never-trained test set')
+
+    # --- Model / optimisation ---
+    g = p.add_argument_group('model & training')
+    g.add_argument('--model', default='google/byt5-small',
+                  help='HF model id to fine-tune (byte-level T5; no tokenizer vocab to clash)')
+    g.add_argument('--out_dir', default='byt5-addr2mnemonic',
+                  help='where the model, checkpoints and data_offset.json are written')
+    g.add_argument('--max_steps', type=int, default=1_000_000,
+                  help='total optimisation steps (a streamed dataset has no epochs)')
+    g.add_argument('--batch', type=int, default=16,
+                  help='per-device batch size; raise it if the GPU has spare memory')
+    g.add_argument('--lr', type=float, default=3e-4, help='learning rate')
+    g.add_argument('--eval_steps', type=int, default=20000,
+                  help='run evaluation (incl. the derivation check) every N steps')
+    g.add_argument('--save_steps', type=int, default=20000, help='save a checkpoint every N steps')
+    # ByT5 is 1 token per UTF-8 byte (+EOS). Defaults fit paths=44,49,84,
+    # address_count=1, 24 English words with margin. Raise for more addresses
+    # per line or multi-byte (CJK) languages; the script checks the test set and
+    # tells you the exact minimum if these are too small.
+    g.add_argument('--src_len', type=int, default=256,
+                  help='max input bytes (address side); raised need is reported at startup')
+    g.add_argument('--tgt_len', type=int, default=320,
+                  help='max target bytes (mnemonic side); also the generation length at eval')
+
+    # --- Precision (GPU-dependent) ---
+    g = p.add_argument_group('precision')
+    # --bf16 needs Ampere (RTX 30xx / A100) or newer. --no-bf16 trains in fp32,
+    # correct for Pascal (Quadro P6000, GTX 10xx) and CPU. Never fp16 with T5 -
+    # it overflows and goes NaN. The script also auto-downgrades to fp32 if the
+    # hardware can't do bf16, so this flag is mostly an explicit override.
+    g.add_argument('--bf16', action=argparse.BooleanOptionalAction, default=True,
+                  help='use bf16 (default); pass --no-bf16 for fp32 on Pascal GPUs / CPU')
+
+    # --- Resume (streamed data: we track a byte offset, not a sample count) ---
+    g = p.add_argument_group('resume')
+    g.add_argument('--resume', action='store_true',
+                  help='continue from out_dir: restore model/optimiser AND seek the '
+                       'data files to the saved byte offset instead of re-reading')
+    g.add_argument('--offset_every', type=int, default=2000,
+                  help='persist the data byte offset every N pairs (atomic write)')
+
+    # --- End-to-end verification: re-derive addresses from each predicted
+    #     mnemonic and check they match. Must mirror how the data was generated. ---
+    g = p.add_argument_group('verification')
+    g.add_argument('--calc', default='mnemonic-calculator.py',
+                  help='path to mnemonic-calculator.py; its derive_addresses() is imported')
+    g.add_argument('--paths', default='44,49,84',
+                  help='BIP purposes the data was generated with, in output.txt column order')
+    g.add_argument('--use', default='44,49,84',
+                  help='which address(es) feed the model: path labels (e.g. 84) or '
+                       '1-based column positions (e.g. 3), comma-separated. --use 84 = bc1q only')
+    g.add_argument('--address_count', type=int, default=1,
+                  help='receive indexes per path in the data (matches the generator)')
+    g.add_argument('--unwrapped', type=int, default=0,
+                  help='0 = full addresses; 1 = raw hash160 hex (matches generator unwrapped=)')
+    g.add_argument('--verify_n', type=int, default=256,
                   help='held-out predictions to derivation-check per eval (deriving is slow)')
-    p.add_argument('--probe_n', type=int, default=128,
-                  help='sanity set of TRAINING pairs evaluated alongside held-out; '
-                       'its derive_match should rise as the model memorizes, proving the check works')
-    p.add_argument('--target_match', type=float, default=1e-9,
-                  help='stop training once eval_derive_match reaches this (any real hit)')
+    g.add_argument('--probe_n', type=int, default=128,
+                  help='control set of TRAINING pairs checked alongside held-out; its '
+                       'derive_match should rise as the model memorises, proving the check works')
+    g.add_argument('--target_match', type=float, default=1e-9,
+                  help='stop early once held-out derive_match reaches this (any real hit); '
+                       'on a cryptographic mapping it never does')
     args = p.parse_args()
     paths = tuple(x.strip() for x in args.paths.split(',') if x.strip())
     derive_addresses = load_derive_addresses(args.calc)
