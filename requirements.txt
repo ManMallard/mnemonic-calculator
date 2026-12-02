@@ -1,3 +1,8 @@
-hdwallet
-mnemonic
-bip_utils
+# Pinned to versions verified to work together.
+# hdwallet>=2.0 uses a different API than the hdwallet 0.x/1.x line this
+# code originally targeted; unpinned installs pulled whatever was latest
+# and broke immediately. hdwallet's coincurve<21 dependency currently only
+# ships prebuilt wheels through Python 3.12 - use Python <=3.12.
+hdwallet==3.6.1
+mnemonic==0.21
+bip_utils==2.9.3
