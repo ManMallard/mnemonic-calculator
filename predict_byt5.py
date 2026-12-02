@@ -13,7 +13,7 @@ import argparse
 import sys
 
 import torch
-from transformers import AutoTokenizer, T5ForConditionalGeneration
+from transformers import AutoTokenizer, ByT5Tokenizer, T5ForConditionalGeneration
 
 
 def main():
@@ -40,7 +40,15 @@ def main():
     args = p.parse_args()
 
     # Load the fine-tuned model + its tokenizer, move to GPU if one is present.
-    tok = AutoTokenizer.from_pretrained(args.model)
+    # ByT5 is byte-level (no vocab file), so some transformers versions choke
+    # trying to build a "fast" tokenizer from the saved folder. Fall back to a
+    # fresh ByT5 byte tokenizer, which is identical to the one used in training.
+    try:
+        tok = AutoTokenizer.from_pretrained(args.model, use_fast=False)
+    except Exception as e:
+        print(f'(loading tokenizer from {args.model} failed: {e}\n'
+              f' -> using the default ByT5 byte tokenizer, which is identical)')
+        tok = ByT5Tokenizer()
     model = T5ForConditionalGeneration.from_pretrained(args.model)
     model.eval()
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
