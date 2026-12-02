@@ -108,7 +108,7 @@ Arguments must be in `key=value` form; anything else prints the help text and ex
 
 Default run:
 ```
-python3 mnemonic-calculator.py verbose=0 substring=8 paths=44,49,84 address_count=1 unwrapped=0 nosave=0 language=english wordcount=24 coin=BTC max_size=0
+python3 mnemonic-calculator.py verbose=0 substring=8 paths=44,49,84 address_count=1 unwrapped=0 nosave=0 split=0 language=english wordcount=24 coin=BTC max_size=0
 ```
 
 # Expected Output

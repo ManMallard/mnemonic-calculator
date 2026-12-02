@@ -327,7 +327,7 @@ execute 'python3 mnemonic-calculator.py time=1', the output will be the time it 
 Quick start: run command 'python3 mnemonic-calculator.py'
 
 By default this program runs with parameters:
-python3 mnemonic-calculator.py verbose=0 substring=8 paths=44,49,84 address_count=1 unwrapped=0 nosave=0
+python3 mnemonic-calculator.py verbose=0 substring=8 paths=44,49,84 address_count=1 unwrapped=0 nosave=0 split=0
 
 verbose: must be 0 or 1. If 1, then every bitcoin address that gets bruteforced will be printed with its derivation path to the terminal. This has the potential to slow the program down. An input of 0 will not print anything to the terminal and the bruteforcing will work silently. By default verbose is 0.
 
