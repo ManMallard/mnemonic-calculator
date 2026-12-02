@@ -13,7 +13,7 @@ import argparse
 import sys
 
 import torch
-from transformers import AutoTokenizer, T5ForConditionalGeneration
+from transformers import AutoTokenizer, ByT5Tokenizer, T5ForConditionalGeneration
 
 
 def main():
@@ -40,21 +40,39 @@ def main():
     args = p.parse_args()
 
     # Load the fine-tuned model + its tokenizer, move to GPU if one is present.
-    tok = AutoTokenizer.from_pretrained(args.model)
+    # ByT5 is byte-level (no vocab file), so some transformers versions choke
+    # trying to build a "fast" tokenizer from the saved folder. Fall back to a
+    # fresh ByT5 byte tokenizer, which is identical to the one used in training.
+    try:
+        tok = AutoTokenizer.from_pretrained(args.model, use_fast=False)
+    except Exception as e:
+        print(f'(loading tokenizer from {args.model} failed: {e}\n'
+              f' -> using the default ByT5 byte tokenizer, which is identical)')
+        tok = ByT5Tokenizer()
     model = T5ForConditionalGeneration.from_pretrained(args.model)
     model.eval()
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     model.to(device)
 
+    def clean(line):
+        """Strip a leading 'N: ' index if present, so output.txt / output_84.txt
+        lines (e.g. '123: bc1q...') can be fed directly. The model was trained on
+        the bare address(es), not the number."""
+        line = line.strip()
+        head, sep, rest = line.partition(':')
+        if sep and head.strip().isdigit():
+            return rest.strip()
+        return line
+
     # Three input sources, in priority order: --file, then command-line args,
     # then stdin (so you can pipe a file in). All are "one query per line".
     if args.file:
         with open(args.file, encoding='utf-8') as f:
-            queries = [ln.strip() for ln in f if ln.strip()]
+            queries = [clean(ln) for ln in f if ln.strip()]
     elif args.query:
-        queries = [' '.join(args.query)]
+        queries = [clean(' '.join(args.query))]
     else:
-        queries = [ln.strip() for ln in sys.stdin if ln.strip()]
+        queries = [clean(ln) for ln in sys.stdin if ln.strip()]
 
     for q in queries:
         # Greedy/beam decode the mnemonic for this address. do_sample=False keeps
