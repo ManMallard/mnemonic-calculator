@@ -172,3 +172,101 @@ hex private key: <private key>
 public key: <public key>
 address: 1ExampleBitcoinAddress
 ```
+
+# Machine-learning experiment (`train_byt5.py` / `predict_byt5.py`)
+
+These scripts train a neural network (`google/byt5-small`, a byte-level T5) to
+try to **predict a BIP39 mnemonic from its derived address**, using the
+`input.txt` / `output.txt` pairs that `split=1` produces. `train_byt5.py`
+fine-tunes the model; `predict_byt5.py` runs a trained model on new addresses.
+
+> **This cannot work, by design, and the scripts are built to show you that
+> honestly.** An address is `Bech32(RIPEMD160(SHA256(secp256k1(BIP32(PBKDF2(mnemonic))))))` —
+> a chain of one-way functions where flipping one input bit changes about half
+> the output bits. There is no gradient from address back to mnemonic for a
+> model to learn, so accuracy on addresses it did not train on stays at chance
+> (≈ 1 / 2048 per word). Recovering the mnemonic would mean inverting SHA-256
+> and the elliptic-curve discrete log. The experiment is interesting to *run*
+> and watch fail; it is not a key-recovery tool.
+
+See **[RUNBOOK.md](/RUNBOOK.md)** for full end-to-end setup, including the
+Windows + NVIDIA notes (Python version, CUDA PyTorch install order, Pascal GPUs
+and `--no-bf16`).
+
+## Dependencies
+
+On top of this project's `requirements.txt`:
+```
+pip install "transformers>=4.40" datasets accelerate sentencepiece torch
+```
+A CUDA GPU is strongly recommended; the script falls back to CPU (slowly) and
+auto-selects fp32 when the GPU has no bf16 (e.g. Pascal cards like the P6000).
+
+## Workflow
+
+1. Generate paired data: `python3 mnemonic-calculator.py split=1`
+2. Train: `python3 train_byt5.py --input input.txt --output output.txt --calc mnemonic-calculator.py`
+3. Predict: `python3 predict_byt5.py --model byt5-addr2mnemonic "bc1q..."`
+
+Full flag reference for either script: `python3 train_byt5.py --help` /
+`python3 predict_byt5.py --help`.
+
+## `train_byt5.py` — key parameters
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--input` / `--output` | `input.txt` / `output.txt` | the `split=1` pair files (mnemonics / addresses) |
+| `--calc` | `mnemonic-calculator.py` | path to this script; its `derive_addresses()` powers the verification |
+| `--use` | `44,49,84` | which address(es) feed the model: path labels (`84`) or 1-based positions (`3`). `--use 84` = `bc1q…` only |
+| `--paths` | `44,49,84` | the purposes the data was generated with, in column order |
+| `--address_count` / `--unwrapped` | `1` / `0` | must match the generator settings used for the data |
+| `--max_steps` | `1000000` | total steps (streamed data has no epochs) |
+| `--batch` | `16` | per-device batch size |
+| `--bf16` / `--no-bf16` | on | precision; use `--no-bf16` (fp32) on Pascal GPUs and CPU, never fp16 |
+| `--resume` | off | continue from `out_dir`, seeking to the saved byte offset (no re-read) |
+| `--test_size` | `5000` | first N pairs held out, never trained on |
+| `--probe_n` | `128` | control set of *training* pairs checked each eval (see below) |
+| `--verify_n` | `256` | held-out predictions derivation-checked per eval |
+| `--out_dir` | `byt5-addr2mnemonic` | model, checkpoints and `data_offset.json` land here |
+
+The data files are **streamed** line by line, so they can be arbitrarily large
+(hundreds of GB). Progress is saved as a byte offset in `out_dir/data_offset.json`,
+so `--resume` seeks straight back to where it stopped.
+
+## Reading the evaluation output
+
+Every `--eval_steps` the trainer prints metrics for two sets — `eval_heldout_*`
+(unseen addresses) and `eval_train_*` (the `--probe_n` pairs it *is* training on):
+
+| Metric | Meaning |
+| --- | --- |
+| `derive_match` | fraction of predictions that actually **re-derive the target address** (the real score) |
+| `valid_bip39` | fraction that are even valid BIP39 mnemonics (right words + checksum) |
+| `word_acc` | per-word-position accuracy (chance ≈ 0.0005) |
+| `exact_match` | fraction where the whole phrase matches character-for-character |
+
+What you are looking for:
+- `eval_train_derive_match` **lifts off zero** as the model memorises the probe
+  pairs → the pipeline and the derivation check work.
+- `eval_heldout_derive_match` **stays at zero** → the model cannot recover
+  mnemonics for unseen addresses. That gap is the expected, correct result.
+- If `eval_train_derive_match` *also* stays at zero, suspect a misconfigured
+  check (wrong `--paths` / `--use` / `--address_count`), not a hard task.
+
+Training stops early only if `eval_heldout_derive_match` reaches `--target_match`
+(any real hit); on a cryptographic mapping it never does, so runs go to
+`--max_steps`.
+
+## `predict_byt5.py` — key parameters
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `query` (positional) | — | one address, or `"addr1, addr2, ..."` as an `output.txt` line reads |
+| `--model` | `byt5-addr2mnemonic` | the trained model directory |
+| `--file` | — | read one query per line from this file (also accepts stdin) |
+| `--num_return` | `1` | guesses per query (beam search when > 1) |
+| `--max_new_tokens` | `320` | max output bytes; raise for multi-byte languages |
+
+Query with the **same address type you trained on**: if you trained with
+`--use 84`, give it `bc1q…` addresses. To check a guess, run its mnemonic back
+through `mnemonic-calculator.py` and confirm it derives the same address.
