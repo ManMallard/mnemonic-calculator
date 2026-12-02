@@ -28,15 +28,25 @@ python3 mnemonic-calculator.py
 
 # How It Works
 
-The program continuously generates random BIP39 mnemonic phrases (12, 15, 18, 21 or 24 words; 24 by default) in a configurable language. Each mnemonic is passed through `bip_utils.Bip39SeedGenerator` to derive a seed, which is then fed into `hdwallet` to derive the wallet's key pair.
+The program continuously generates random BIP39 mnemonic phrases (12, 15, 18, 21 or 24 words; 24 by default) in a configurable language. Each mnemonic is passed through `bip_utils.Bip39SeedGenerator` to derive a seed, which is then fed into `hdwallet` to derive keys.
 
-By default (`unwrapped=0`) the program derives the normal `1...` P2PKH address. With `unwrapped=1` it skips the Base58Check wrapping step and works directly with the raw **hash160** of the public key (20 bytes, 40 hex characters). This is the value a P2PKH address encodes, so nothing is lost, and it saves an encoding step per generated key.
+Unlike a naive generator that hashes the seed's root key, this program derives addresses the way real BIP39 wallets do: from the standard derivation paths. For each mnemonic it derives, by default, the first receive address of account 0 on all three common path types, using **compressed** public keys (the only kind BIP39 wallets use):
 
-A pre-calculated offline database of funded Bitcoin addresses is included in this project. At startup the `1...` (P2PKH) addresses are loaded; in unwrapped mode each one is decoded back to its hash160 once, at load time, and addresses with an invalid checksum are skipped. Only the last `substring` characters of each entry are kept in memory.
+| `paths` value | Path | Address type |
+| --- | --- | --- |
+| `44` | `m/44'/0'/0'/0/i` | legacy P2PKH, `1...` |
+| `49` | `m/49'/0'/0'/0/i` | wrapped SegWit P2SH-P2WPKH, `3...` |
+| `84` | `m/84'/0'/0'/0/i` | native SegWit P2WPKH, `bc1q...` |
 
-For each generated key, the last `substring` characters are compared against the in-memory set. On a hit, the value is wrapped back into a full address (if unwrapped) and checked for an exact match in the database files. Confirmed matches — mnemonic, private key, public key and address — are written to `mnemonic.txt`.
+`address_count` controls how many receive indexes (`i = 0, 1, …`) are checked on each path. These are the paths and address types that a mnemonic restored into Electrum, Ledger, Trezor, etc. would actually produce, so a hit corresponds to a real wallet.
 
-Every generated mnemonic/address pair is appended to `addresses.txt` (see `max_size` to cap its size, or `nosave=1` to turn this off).
+By default (`unwrapped=0`) the full encoded address is used. With `unwrapped=1` the program skips the Base58Check/Bech32 wrapping step and works directly with the raw 20-byte **hash** (40 hex characters) each address encodes — the public key hash for `44'`/`84'`, the script hash for `49'`. Nothing is lost, and it saves an encoding step per generated key.
+
+A pre-calculated offline database of funded Bitcoin addresses is included in this project. At startup only addresses of the types this program generates (`1...`, `3...` and native-SegWit `bc1q...`) are loaded; other types, such as Taproot `bc1p...`, are skipped. In unwrapped mode each loaded address is decoded back to its hash once, at load time. Only the last `substring` characters of each entry are kept in memory.
+
+For each derived address, the last `substring` characters are compared against the in-memory set. On a hit, the value is wrapped back into a full address (if unwrapped) and checked for an exact match in the database files. Confirmed matches — mnemonic, derivation path, private key, public key and address — are written to `mnemonic.txt`.
+
+Every generated mnemonic, together with all of its derived addresses, is appended to `addresses.txt` (see `max_size` to cap its size, or `nosave=1` to turn this off).
 
 The program uses `multiprocessing.Process()` to run one worker per CPU core. All workers share a single `multiprocessing.Lock`, so writes to `addresses.txt` and `mnemonic.txt` from different processes never interleave.
 
@@ -52,13 +62,19 @@ All parameters are passed as `key=value` pairs.
 Prints a short explanation of the parameters, then exits.
 
 **time**: `python3 mnemonic-calculator.py time=1`  
-Generates a single address, prints how long it took, then exits. Used for speed testing.
+Generates one mnemonic and its default addresses, prints how long it took, then exits. Used for speed testing.
 
 **verbose**: `0` or `1` (default `0`)  
-When `1`, every generated Bitcoin address is printed to the terminal. May slow the program down. When `0`, runs silently.
+When `1`, every derived Bitcoin address is printed to the terminal with its derivation path. May slow the program down. When `0`, runs silently.
+
+**paths**: comma-separated list of `44`, `49`, `84` (default `44,49,84`)  
+Which BIP derivation path types to derive and check: `44` → legacy `1...`, `49` → wrapped SegWit `3...`, `84` → native SegWit `bc1q...`. Each path listed is derived for every mnemonic, so fewer paths means proportionally faster generation.
+
+**address_count**: integer (default `1`)  
+How many receive addresses (indexes `0 … address_count-1`) to derive and check on each path. Higher values find more of a wallet's addresses but cost proportionally more time.
 
 **unwrapped**: `0` or `1` (default `0`)  
-When `0`, standard `1...` P2PKH addresses are used. When `1`, the raw hash160 (40 hex characters) is written to `addresses.txt` and compared against the database, skipping Base58Check encoding.
+When `0`, fully encoded addresses are used. When `1`, the raw 20-byte hash (40 hex characters) each address encodes is written to `addresses.txt` and compared against the database, skipping the Base58Check/Bech32 wrapping step.
 
 **substring**: integer, 1–40 when `unwrapped=1`, 1–26 when `unwrapped=0` (default `8`)  
 Only the last `<substring>` characters of each database entry are kept in memory, reducing RAM usage. Smaller values use less memory but produce more false positives (each is re-checked against the full database files, so they cost time, not correctness). The false-negative rate is unaffected.
@@ -75,6 +91,8 @@ BIP39 wordlist language. Pass `random` to pick a random language for every mnemo
 **coin**: string (default `BTC`)  
 Target coin symbol. Only `BTC` is supported; any other value is rejected.
 
+**wordcount** values other than the five BIP39 lengths, an unknown `paths` entry, or `address_count` below 1 each print an error and exit.
+
 **max_size**: size (default `0` = run forever)  
 Stop once `addresses.txt` reaches this size. Accepts plain bytes or a `KB`/`MB`/`GB` suffix, e.g. `max_size=500MB`.
 
@@ -87,27 +105,28 @@ Arguments must be in `key=value` form; anything else prints the help text and ex
 
 Default run:
 ```
-python3 mnemonic-calculator.py verbose=0 substring=8 unwrapped=0 nosave=0 language=english wordcount=24 coin=BTC max_size=0
+python3 mnemonic-calculator.py verbose=0 substring=8 paths=44,49,84 address_count=1 unwrapped=0 nosave=0 language=english wordcount=24 coin=BTC max_size=0
 ```
 
 # Expected Output
 
-Unless `nosave=1`, every generated mnemonic and its address (default, `unwrapped=0`) is appended to `addresses.txt`:
+Unless `nosave=1`, every generated mnemonic, followed by all of its derived addresses (default, `unwrapped=0`), is appended to `addresses.txt`:
 
 ```
-word1 word2 word3 ... word24, 1ExampleBitcoinAddress
+word1 word2 ... word24, 1LegacyAddress..., 3WrappedSegWit..., bc1qnativesegwit...
 ```
 
-With `unwrapped=1`, the hash160 is written instead:
+With `unwrapped=1`, the raw hash each address encodes is written instead:
 
 ```
-word1 word2 word3 ... word24, 62e907b15cbf27d5425399ebf6f0fb50ebb88f18
+word1 word2 ... word24, d986ed01b7a22225a70edbf2ba7cfb63a15cb3aa, ...
 ```
 
-If a funded address is confirmed, the following is appended to `mnemonic.txt` (the address is always written in its wrapped `1...` form):
+If a funded address is confirmed, the following is appended to `mnemonic.txt` (the address is always written in its full encoded form):
 
 ```
 mnemonic: word1 word2 ... word24
+derivation path: m/44'/0'/0'/0/0
 hex private key: <private key>
 public key: <public key>
 address: 1ExampleBitcoinAddress
