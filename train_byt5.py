@@ -62,8 +62,15 @@ class StopWhenCorrect(TrainerCallback):
 
 
 def parse(line):
-    idx, _, text = line.partition(':')
-    return int(idx), text.strip()
+    """Parse 'N: text' -> (int N, text). Returns (None, None) for a blank or
+    corrupt line (e.g. a half-written line from an interrupted generator)."""
+    idx, sep, text = line.partition(':')
+    if not sep:
+        return None, None
+    try:
+        return int(idx), text.strip()
+    except ValueError:
+        return None, None
 
 
 def resolve_use(use, paths, address_count):
@@ -100,18 +107,48 @@ def select_columns(addr_line, cols):
 
 
 def read_pairs(fi, fo):
-    """Yield (address_line, mnemonic, off_i, off_o) via readline() so the byte
-    offsets are accurate (iterating a file buffers ahead and breaks tell())."""
-    while True:
-        li = fi.readline()
-        lo = fo.readline()
-        if not li or not lo:
-            return
+    """Yield (address_line, mnemonic, off_i, off_o) for each aligned pair.
+
+    Uses readline() (not `for line in f`) so the byte offsets stay accurate -
+    file iteration buffers ahead and breaks tell().
+
+    Both files label every line with its index ("N: ..."). If they drift out of
+    sync - e.g. the generator was interrupted mid-write and one file is missing
+    a line - we realign by advancing whichever file is behind, skipping the
+    orphaned line instead of crashing. Corrupt/half-written lines are skipped too.
+    """
+    li = fi.readline()
+    lo = fo.readline()
+    while li and lo:
         ni, mnemonic = parse(li)
         no, addresses = parse(lo)
-        if ni != no:
-            raise ValueError(f'line mismatch: input.txt has {ni}, output.txt has {no}')
-        yield addresses, mnemonic, fi.tell(), fo.tell()
+        if ni is None:            # bad mnemonic line -> drop it
+            li = fi.readline()
+            continue
+        if no is None:            # bad address line -> drop it
+            lo = fo.readline()
+            continue
+        if ni == no:
+            yield addresses, mnemonic, fi.tell(), fo.tell()
+            li = fi.readline()
+            lo = fo.readline()
+        elif ni < no:             # input is behind: its output is missing, skip it
+            _warn_realign(ni, no)
+            li = fi.readline()
+        else:                     # output is behind: its input is missing, skip it
+            _warn_realign(ni, no)
+            lo = fo.readline()
+
+
+def _warn_realign(ni, no):
+    """Warn on the first few realignments, then go quiet so a badly offset file
+    doesn't flood the log."""
+    _warn_realign.n = getattr(_warn_realign, 'n', 0) + 1
+    if _warn_realign.n <= 20:
+        print(f'WARN: data out of sync (input {ni} / output {no}); realigning '
+              f'[{_warn_realign.n}]')
+    elif _warn_realign.n == 21:
+        print('WARN: further realignment messages suppressed.')
 
 
 def write_offsets(path, off_i, off_o):
