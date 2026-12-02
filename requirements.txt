@@ -1,3 +1,5 @@
-hdwallet
+# The script uses the hdwallet 2.x API. hdwallet 3.x has a different API, and
+# its coincurve<21 dependency fails to build on Python 3.13+.
+hdwallet>=2.2.1,<3
 mnemonic
 bip_utils
