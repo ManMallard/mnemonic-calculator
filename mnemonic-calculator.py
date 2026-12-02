@@ -11,8 +11,44 @@ import sys
 from mnemonic import Mnemonic
 from bip_utils import Bip39MnemonicGenerator, Bip39SeedGenerator
 import binascii
+import hashlib
 
 DATABASE = r'database/11_13_2022/'
+
+BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+BASE58_INDEX = {char: i for i, char in enumerate(BASE58_ALPHABET)}
+
+def base58check_to_hash160(address):
+    """Unwrap a Base58Check P2PKH address into its 20-byte hash160 (hex).
+
+    Returns None if the address is malformed or its checksum does not match.
+    """
+    num = 0
+    for char in address:
+        digit = BASE58_INDEX.get(char)
+        if digit is None:
+            return None
+        num = num * 58 + digit
+    try:
+        raw = num.to_bytes(25, 'big')  # 1 version byte + 20 hash bytes + 4 checksum bytes
+    except OverflowError:
+        return None
+    payload, checksum = raw[:21], raw[21:]
+    if hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4] != checksum:
+        return None
+    return payload[1:].hex()
+
+def hash160_to_base58check(hash160_hex, version=b'\x00'):
+    """Wrap a hash160 (hex) back into a Base58Check P2PKH address."""
+    payload = version + bytes.fromhex(hash160_hex)
+    raw = payload + hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    num = int.from_bytes(raw, 'big')
+    encoded = ''
+    while num:
+        num, rem = divmod(num, 58)
+        encoded = BASE58_ALPHABET[rem] + encoded
+    leading_zeros = len(raw) - len(raw.lstrip(b'\x00'))
+    return '1' * leading_zeros + encoded
 
 def int_to_hex(num, num_bytes):
     """Convert an integer to its hexadecimal representation."""
@@ -20,13 +56,17 @@ def int_to_hex(num, num_bytes):
 
 def generate_random_mnemonic(num_words=24, language='english'):
     """Generate a random mnemonic phrase."""
-    mnemo = Mnemonic(language.upper())
+    mnemo = Mnemonic(language.lower())
     strength = int(2 ** (num_words / 3))
     mnemonic_words = mnemo.generate(256)
     return mnemonic_words
 
-def generate_primary_key_and_address(wordcount=24, coin='BTC', verbose=0, language='english'):
-    """Generate primary key and address."""
+def generate_primary_key_and_address(wordcount=24, coin='BTC', verbose=0, language='english', unwrapped=0):
+    """Generate primary key and address.
+
+    If unwrapped is 1, the returned address is the raw hash160 (hex) and the
+    Base58Check wrapping step is skipped.
+    """
     mnemonic_phrase = generate_random_mnemonic(wordcount, language)
 ##    mnemonic = Bip39MnemonicGenerator(mnemonic_phrase, language)
     seed_bytes = Bip39SeedGenerator(mnemonic_phrase).Generate()
@@ -36,7 +76,10 @@ def generate_primary_key_and_address(wordcount=24, coin='BTC', verbose=0, langua
     #primary_key = wallet.primary_key()
     private_key = wallet.private_key()
     public_key = wallet.public_key()
-    address = wallet.p2pkh_address()
+    if unwrapped:
+        address = wallet.hash()  # hash160 of the public key, no Base58Check
+    else:
+        address = wallet.p2pkh_address()
     if verbose:
         print(address)
     return mnemonic_phrase, private_key, public_key, address
@@ -47,28 +90,35 @@ def timer():
     end = time.time()
     print("Time taken:", end - start)
 
-def main(database, args):
-    """Main function for generating addresses."""
+def main(database, args, lock):
+    """Main function for generating addresses.
+
+    lock is a single multiprocessing.Lock shared by every worker, so writes to
+    addresses.txt from different processes never interleave.
+    """
     while True:
         # Generate private key and address
-        passphrase, _, _, address = generate_primary_key_and_address(args['wordcount'], args['coin'], args['verbose'], args['language'])
-        with multiprocessing.Lock():
+        passphrase, private_key, public_key, address = generate_primary_key_and_address(
+            args['wordcount'], args['coin'], args['verbose'], args['language'], args['unwrapped'])
+        with lock:
             with open('addresses.txt', 'a') as file:
                 file.write(passphrase + ', ' + address + '\n')
-        if args['max_size'] > 0 and os.path.getsize('addresses.txt') >= args['max_size']:
-            break
-        if args['verbose']:
-            print(address)
+            if args['max_size'] > 0 and os.path.getsize('addresses.txt') >= args['max_size']:
+                break
         if address[-args['substring']:] in database:
             print('Potential match:', address)
+            # The database stores wrapped addresses, so wrap only for confirmation.
+            full_address = hash160_to_base58check(address) if args['unwrapped'] else address
             for filename in os.listdir(DATABASE):
                 with open(DATABASE + filename) as file:
-                    if address in file.read():
+                    if full_address in file.read().split():
                         print('Match!\n')
-                        with open('mnemonic.txt', 'a') as mnemonic:
-                            mnemonic.write('hex private key: ' + str(private_key_hex) + '\n' +
-                                         'public key: ' + str(public_key_hex) + '\n' +
-                                         'uncompressed address: ' + str(address) + '\n\n')
+                        with lock:
+                            with open('mnemonic.txt', 'a') as mnemonic:
+                                mnemonic.write('mnemonic: ' + passphrase + '\n' +
+                                               'hex private key: ' + str(private_key) + '\n' +
+                                               'public key: ' + str(public_key) + '\n' +
+                                               'address: ' + full_address + '\n\n')
                         break
 
 def print_help():
@@ -96,7 +146,9 @@ language: language to pick words from, default is random, and will choose a rand
 
 wordcount: specify mnemonic word count, default 24
 
-coin: default BTC ''')
+coin: default BTC
+
+unwrapped: must be 0 or 1, default 1. If 1, the raw 20-byte hash160 (40 hex characters) is written to addresses.txt instead of the Base58Check P2PKH address, and the wrapping step is skipped. substring may then be 1-40. If 0, normal 1... addresses are written.''')
 
 if __name__ == '__main__':
     args = {
@@ -108,6 +160,7 @@ if __name__ == '__main__':
         'wordcount': 24,
         'coin': 'BTC',
         'max_size': 0,  # 0 = run forever; otherwise max addresses.txt size in bytes
+        'unwrapped': 1,  # 1 = write raw hash160 hex; 0 = write Base58Check address
     }
 
     for arg in sys.argv[1:]:
@@ -131,12 +184,7 @@ if __name__ == '__main__':
                 print('Invalid input. verbose must be 0 (false) or 1 (true)')
                 sys.exit(-1)
         elif command == 'substring':
-            substring = int(value)
-            if 0 < substring < 27:
-                args['substring'] = substring
-            else:
-                print('Invalid input. substring must be greater than 0 and less than 27')
-                sys.exit(-1)
+            args['substring'] = int(value)
         elif command == 'triedvalues':
             args['triedvalues'] = value
         elif command == 'language':
@@ -155,13 +203,24 @@ if __name__ == '__main__':
                 args['max_size'] = int(val[:-2]) * 1024
             else:
                 args['max_size'] = int(val)
+        elif command == 'unwrapped':
+            unwrapped = int(value)
+            if unwrapped in [0, 1]:
+                args['unwrapped'] = unwrapped
+            else:
+                print('Invalid input. unwrapped must be 0 (Base58Check address) or 1 (raw hash160)')
+                sys.exit(-1)
         else:
             print('Invalid input:', command)
             print_help()
             sys.exit(-1)
 
+    # A hash160 is 40 hex characters; a P2PKH address is at most 34 (substring capped at 26).
+    max_substring = 40 if args['unwrapped'] else 26
+    if not 0 < args['substring'] <= max_substring:
+        print('Invalid input. substring must be between 1 and', max_substring)
+        sys.exit(-1)
 
-    
     print('reading database files...')
     database = set()
     for filename in os.listdir(DATABASE):
@@ -169,12 +228,17 @@ if __name__ == '__main__':
             for address in file:
                 address = address.strip()
                 if address.startswith('1'):
+                    if args['unwrapped']:
+                        # Unwrap once at load time so workers never have to wrap.
+                        address = base58check_to_hash160(address)
+                        if address is None:
+                            continue
                     database.add(address[-args['substring']:])
     print('DONE')
 
     print('database size: ' + str(len(database)))
     print('processes spawned: ' + str(args['cpu_count']))
 
-    
+    lock = multiprocessing.Lock()
     for cpu in range(args['cpu_count']):
-        multiprocessing.Process(target = main, args = (database, args)).start()
+        multiprocessing.Process(target = main, args = (database, args, lock)).start()
