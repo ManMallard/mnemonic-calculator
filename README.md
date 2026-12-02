@@ -4,10 +4,10 @@ A Bitcoin wallet address generator that brute forces random wallet addresses bas
 
 # Dependencies
 
-<a href="https://www.python.org/downloads/">Python 3.9</a> or higher (3.12 or lower recommended — `hdwallet` 2.x pulls in `coincurve`, which may not ship wheels for newer Python versions)
+<a href="https://www.python.org/downloads/">Python 3.9</a> or higher (tested on Python 3.13)
 
 Python modules listed in <a href="/requirements.txt">requirements.txt</a>:
-- `hdwallet` (pinned to `>=2.2.1,<3`) — HD wallet key and address derivation. The script uses the hdwallet 2.x API; hdwallet 3.x has a different API and will not work.
+- `hdwallet` (pinned to `>=2.2.1,<3`) — HD wallet key and address derivation. The script uses the hdwallet 2.x API; hdwallet 3.x has a different API, and its `coincurve<21` dependency fails to build on Python 3.13+.
 - `mnemonic` — BIP39 mnemonic phrase generation
 - `bip_utils` — BIP39 seed generation
 
@@ -28,7 +28,7 @@ python3 mnemonic-calculator.py
 
 # How It Works
 
-The program continuously generates random 24-word BIP39 mnemonic phrases in a configurable language. Each mnemonic is passed through `bip_utils.Bip39SeedGenerator` to derive a seed, which is then fed into `hdwallet` to derive the wallet's key pair.
+The program continuously generates random BIP39 mnemonic phrases (12, 15, 18, 21 or 24 words; 24 by default) in a configurable language. Each mnemonic is passed through `bip_utils.Bip39SeedGenerator` to derive a seed, which is then fed into `hdwallet` to derive the wallet's key pair.
 
 By default (`unwrapped=1`) the program skips the Base58Check wrapping step and works directly with the raw **hash160** of the public key (20 bytes, 40 hex characters). This is the value a P2PKH address encodes, so nothing is lost, and it saves an encoding step per generated key. With `unwrapped=0` the normal `1...` P2PKH address is used instead.
 
@@ -36,7 +36,7 @@ A pre-calculated offline database of funded Bitcoin addresses is included in thi
 
 For each generated key, the last `substring` characters are compared against the in-memory set. On a hit, the value is wrapped back into a full address (if unwrapped) and checked for an exact match in the database files. Confirmed matches — mnemonic, private key, public key and address — are written to `mnemonic.txt`.
 
-Every generated mnemonic/address pair is appended to `addresses.txt` (see `max_size` to cap its size).
+Every generated mnemonic/address pair is appended to `addresses.txt` (see `max_size` to cap its size, or `nosave=1` to turn this off).
 
 The program uses `multiprocessing.Process()` to run one worker per CPU core. All workers share a single `multiprocessing.Lock`, so writes to `addresses.txt` and `mnemonic.txt` from different processes never interleave.
 
@@ -49,10 +49,10 @@ Visit <a href="/database/">/database</a> for information about the offline addre
 All parameters are passed as `key=value` pairs.
 
 **help**: `python3 mnemonic-calculator.py help=1`  
-Prints a short explanation of the parameters.
+Prints a short explanation of the parameters, then exits.
 
 **time**: `python3 mnemonic-calculator.py time=1`  
-Generates a single address and prints how long it took — used for speed testing.
+Generates a single address, prints how long it took, then exits. Used for speed testing.
 
 **verbose**: `0` or `1` (default `0`)  
 When `1`, every generated Bitcoin address is printed to the terminal. May slow the program down. When `0`, runs silently.
@@ -66,28 +66,33 @@ Only the last `<substring>` characters of each database entry are kept in memory
 **cpu_count**: integer (default: all available cores)  
 Number of parallel processes. More cores = faster generation but higher resource usage.
 
-**wordcount**: integer (default `24`)  
-Accepted, but mnemonics are currently always generated with 256 bits of entropy, i.e. 24 words.
+**wordcount**: `12`, `15`, `18`, `21` or `24` (default `24`)  
+Number of words in each generated mnemonic. Other values are rejected because they are not valid BIP39 lengths.
 
 **language**: string (default `english`)  
-BIP39 wordlist language. Options: `english`, `spanish`, `french`, `italian`, `portuguese`, `czech`, `japanese`, `korean`, `chinese_simplified`, `chinese_traditional`.
+BIP39 wordlist language. Pass `random` to pick a random language for every mnemonic. Options: `english`, `spanish`, `french`, `italian`, `portuguese`, `czech`, `japanese`, `korean`, `chinese_simplified`, `chinese_traditional`.
 
 **coin**: string (default `BTC`)  
-Target coin symbol. Only Bitcoin derivation is implemented.
+Target coin symbol. Only `BTC` is supported; any other value is rejected.
 
 **max_size**: size (default `0` = run forever)  
 Stop once `addresses.txt` reaches this size. Accepts plain bytes or a `KB`/`MB`/`GB` suffix, e.g. `max_size=500MB`.
 
-**triedvalues**: accepted for backwards compatibility but currently unused.
+**nosave**: `0` or `1` (default `0`)  
+When `1`, generated mnemonic/address pairs are **not** written to `addresses.txt`. Nothing is written to disk except `mnemonic.txt`, and only when a match is confirmed. `max_size` has no effect with `nosave=1`.
+
+**triedvalues**: accepted for backwards compatibility but unused.
+
+Arguments must be in `key=value` form; anything else prints the help text and exits. Invalid values (for example `wordcount=13`, `coin=ETH` or `nosave=2`) print an error and exit.
 
 Default run:
 ```
-python3 mnemonic-calculator.py verbose=0 substring=8 unwrapped=1 language=english wordcount=24 coin=BTC max_size=0
+python3 mnemonic-calculator.py verbose=0 substring=8 unwrapped=1 nosave=0 language=english wordcount=24 coin=BTC max_size=0
 ```
 
 # Expected Output
 
-Every generated mnemonic and its hash160 (default, `unwrapped=1`) is appended to `addresses.txt`:
+Unless `nosave=1`, every generated mnemonic and its hash160 (default, `unwrapped=1`) is appended to `addresses.txt`:
 
 ```
 word1 word2 word3 ... word24, 62e907b15cbf27d5425399ebf6f0fb50ebb88f18

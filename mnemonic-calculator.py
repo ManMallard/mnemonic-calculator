@@ -2,21 +2,32 @@
 # made by manmallard
 # https://github.com/manmallard/mnemonic-calculator
 
-import hdwallet
-import random
 import os
-import time
-import multiprocessing
+import random
 import sys
-from mnemonic import Mnemonic
-from bip_utils import Bip39MnemonicGenerator, Bip39SeedGenerator
+import time
 import binascii
 import hashlib
+import multiprocessing
+
+import hdwallet
+from mnemonic import Mnemonic
+from bip_utils import Bip39SeedGenerator
 
 DATABASE = r'database/11_13_2022/'
 
+SUPPORTED_LANGUAGES = [
+    'chinese_simplified', 'chinese_traditional', 'czech', 'english',
+    'french', 'italian', 'japanese', 'korean', 'portuguese', 'spanish',
+]
+
+# BIP39 word count -> entropy "strength" in bits. Mnemonic.generate() only
+# accepts one of these five values; every other word count is invalid BIP39.
+WORDCOUNT_TO_STRENGTH = {12: 128, 15: 160, 18: 192, 21: 224, 24: 256}
+
 BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 BASE58_INDEX = {char: i for i, char in enumerate(BASE58_ALPHABET)}
+
 
 def base58check_to_hash160(address):
     """Unwrap a Base58Check P2PKH address into its 20-byte hash160 (hex).
@@ -38,6 +49,7 @@ def base58check_to_hash160(address):
         return None
     return payload[1:].hex()
 
+
 def hash160_to_base58check(hash160_hex, version=b'\x00'):
     """Wrap a hash160 (hex) back into a Base58Check P2PKH address."""
     payload = version + bytes.fromhex(hash160_hex)
@@ -50,39 +62,42 @@ def hash160_to_base58check(hash160_hex, version=b'\x00'):
     leading_zeros = len(raw) - len(raw.lstrip(b'\x00'))
     return '1' * leading_zeros + encoded
 
-def int_to_hex(num, num_bytes):
-    """Convert an integer to its hexadecimal representation."""
-    return hex(num)[2:].zfill(num_bytes * 2)
 
 def generate_random_mnemonic(num_words=24, language='english'):
-    """Generate a random mnemonic phrase."""
-    mnemo = Mnemonic(language.lower())
-    strength = int(2 ** (num_words / 3))
-    mnemonic_words = mnemo.generate(256)
-    return mnemonic_words
+    """Generate a random mnemonic phrase with the requested word count/language."""
+    if language == 'random':
+        language = random.choice(SUPPORTED_LANGUAGES)
+    if num_words not in WORDCOUNT_TO_STRENGTH:
+        raise ValueError('wordcount must be one of %s' % sorted(WORDCOUNT_TO_STRENGTH))
+    # The `mnemonic` package expects lowercase language names ('english').
+    mnemo = Mnemonic(language)
+    return mnemo.generate(WORDCOUNT_TO_STRENGTH[num_words])
+
 
 def generate_primary_key_and_address(wordcount=24, coin='BTC', verbose=0, language='english', unwrapped=0):
-    """Generate primary key and address.
+    """Generate a mnemonic phrase plus its derived private key, public key and address.
 
     If unwrapped is 1, the returned address is the raw hash160 (hex) and the
     Base58Check wrapping step is skipped.
     """
+    if coin != 'BTC':
+        # Only BTC derivation is wired up; fail loudly instead of silently
+        # ignoring the coin= argument and returning a BTC address.
+        raise ValueError("only coin='BTC' is currently supported")
+
     mnemonic_phrase = generate_random_mnemonic(wordcount, language)
-##    mnemonic = Bip39MnemonicGenerator(mnemonic_phrase, language)
     seed_bytes = Bip39SeedGenerator(mnemonic_phrase).Generate()
     seed_hex = binascii.hexlify(seed_bytes).decode('utf-8')
     wallet = hdwallet.HDWallet(symbol='BTC').from_seed(seed=seed_hex)
-    #coin_type_key = wallet.generate_coin_type(coin)
-    #primary_key = wallet.primary_key()
     private_key = wallet.private_key()
     public_key = wallet.public_key()
     if unwrapped:
         address = wallet.hash()  # hash160 of the public key, no Base58Check
     else:
         address = wallet.p2pkh_address()
-    if verbose:
-        print(address)
     return mnemonic_phrase, private_key, public_key, address
+
+
 def timer():
     """Measure the time it takes to generate a primary key and address."""
     start = time.time()
@@ -90,40 +105,48 @@ def timer():
     end = time.time()
     print("Time taken:", end - start)
 
+
 def main(database, args, lock):
-    """Main function for generating addresses.
+    """Worker loop: generate keys and check them against the database.
 
     lock is a single multiprocessing.Lock shared by every worker, so writes to
-    addresses.txt from different processes never interleave.
+    addresses.txt and mnemonic.txt from different processes never interleave.
     """
     while True:
-        # Generate private key and address
         passphrase, private_key, public_key, address = generate_primary_key_and_address(
             args['wordcount'], args['coin'], args['verbose'], args['language'], args['unwrapped'])
-        with lock:
-            with open('addresses.txt', 'a') as file:
-                file.write(passphrase + ', ' + address + '\n')
-            if args['max_size'] > 0 and os.path.getsize('addresses.txt') >= args['max_size']:
-                break
+
+        if args['verbose']:
+            print(address)
+
+        if not args['nosave']:
+            with lock:
+                with open('addresses.txt', 'a') as file:
+                    file.write(passphrase + ', ' + address + '\n')
+                if args['max_size'] > 0 and os.path.getsize('addresses.txt') >= args['max_size']:
+                    break
+
         if address[-args['substring']:] in database:
             print('Potential match:', address)
             # The database stores wrapped addresses, so wrap only for confirmation.
             full_address = hash160_to_base58check(address) if args['unwrapped'] else address
             for filename in os.listdir(DATABASE):
                 with open(DATABASE + filename) as file:
-                    if full_address in file.read().split():
+                    if any(line.strip() == full_address for line in file):
                         print('Match!\n')
                         with lock:
-                            with open('mnemonic.txt', 'a') as mnemonic:
-                                mnemonic.write('mnemonic: ' + passphrase + '\n' +
-                                               'hex private key: ' + str(private_key) + '\n' +
-                                               'public key: ' + str(public_key) + '\n' +
-                                               'address: ' + full_address + '\n\n')
+                            with open('mnemonic.txt', 'a') as mnemonic_file:
+                                mnemonic_file.write(
+                                    'mnemonic: ' + passphrase + '\n' +
+                                    'hex private key: ' + str(private_key) + '\n' +
+                                    'public key: ' + str(public_key) + '\n' +
+                                    'address: ' + full_address + '\n\n')
                         break
+
 
 def print_help():
     """Print help information."""
-    print('''Plutus homepage: https://github.com/manmallard/mnemonic-calculator
+    print('''mnemonic-calculator homepage: https://github.com/manmallard/mnemonic-calculator
 mnemonic-calculator QA support: https://github.com/manmallard/mnemonic-calculator/issues
 
 Speed test:
@@ -132,45 +155,63 @@ execute 'python3 mnemonic-calculator.py time=1', the output will be the time it 
 Quick start: run command 'python3 mnemonic-calculator.py'
 
 By default this program runs with parameters:
-python3 mnemonic-calculator.py verbose=0 substring=8 unwrapped=1
+python3 mnemonic-calculator.py verbose=0 substring=8 unwrapped=1 nosave=0
 
 verbose: must be 0 or 1. If 1, then every bitcoin address that gets bruteforced will be printed to the terminal. This has the potential to slow the program down. An input of 0 will not print anything to the terminal and the bruteforcing will work silently. By default verbose is 0.
 
-substring: to make the program memory efficient, the entire bitcoin address is not loaded from the database. Only the last <substring> characters are loaded. This significantly reduces the amount of RAM required to run the program. if you still get memory errors then try making this number smaller, by default it is set to 8. This opens us up to getting false positives (empty addresses mistaken as funded) with a probability of roughly 1/(58^<substring>) for wrapped addresses or 1/(16^<substring>) for unwrapped hash160s, however it does NOT leave us vulnerable to false negatives (funded addresses being mistaken as empty) so this is an acceptable compromise.
+substring: to make the program memory efficient, the entire bitcoin address is not loaded from the database. Only the last <substring> characters are loaded. This significantly reduces the amount of RAM required to run the program. if you still get memory errors then try making this number smaller, by default it is set to 8. This opens us up to getting false positives (empty addresses mistaken as funded) with a probability of roughly 1/(58^<substring>) for wrapped addresses or 1/(16^<substring>) for unwrapped hash160s, however it does NOT leave us vulnerable to false negatives (funded addresses being mistaken as empty) so this is an acceptable compromise. Range 1-40 when unwrapped=1, 1-26 when unwrapped=0.
 
 cpu_count: number of cores to run concurrently. More cores = more resource usage but faster bruteforcing. Omit this parameter to run with the maximum number of cores
 
-triedvalues: accepted for compatibility but currently unused
+nosave: must be 0 or 1 (default 0). If 1, generated mnemonic/address pairs are NOT appended to addresses.txt - nothing is written to disk except mnemonic.txt, and only when a confirmed match occurs. max_size has no effect with nosave=1.
 
-language: language to pick words from, default is english. Possible languages are: "chinese_simplified", "spanish", "portuguese", "korean", "italian", "japanese", "french", "english", "czech", "chinese_traditional"
+language: language to pick words from, default is english. Pass "random" to choose a random language every time a passphrase is generated. Other options: "chinese_simplified", "spanish", "portuguese", "korean", "italian", "japanese", "french", "czech", "chinese_traditional"
 
-wordcount: accepted, but mnemonics are currently always generated with 256 bits of entropy (24 words)
+wordcount: mnemonic word count, one of 12, 15, 18, 21, 24 (default 24)
 
-coin: default BTC (only BTC is derived)
+coin: only "BTC" is currently supported
 
 max_size: stop once addresses.txt reaches this size. Plain bytes or a KB/MB/GB suffix, e.g. max_size=500MB. Default 0 = run forever.
 
-unwrapped: must be 0 or 1, default 1. If 1, the raw 20-byte hash160 (40 hex characters) is written to addresses.txt instead of the Base58Check P2PKH address, and the wrapping step is skipped. substring may then be 1-40. If 0, normal 1... addresses are written.''')
+unwrapped: must be 0 or 1, default 1. If 1, the raw 20-byte hash160 (40 hex characters) is written to addresses.txt instead of the Base58Check P2PKH address, and the wrapping step is skipped. If 0, normal 1... addresses are written.
+
+triedvalues: accepted for backwards compatibility but unused''')
+
+
+def parse_flag(command, value):
+    """Parse a 0/1 flag or exit with an error."""
+    if value in ('0', '1'):
+        return int(value)
+    print('Invalid input.', command, 'must be 0 (false) or 1 (true)')
+    sys.exit(-1)
+
 
 if __name__ == '__main__':
     args = {
         'verbose': 0,
         'substring': 8,
         'cpu_count': multiprocessing.cpu_count(),
-        'triedvalues': 'triedpassphrases.txt',
         'language': 'english',
         'wordcount': 24,
         'coin': 'BTC',
         'max_size': 0,  # 0 = run forever; otherwise max addresses.txt size in bytes
         'unwrapped': 1,  # 1 = write raw hash160 hex; 0 = write Base58Check address
+        'nosave': 0,  # 1 = do not write addresses.txt at all
     }
 
     for arg in sys.argv[1:]:
-        command, value = arg.split('=')
+        if '=' not in arg:
+            print('Invalid argument:', arg, '(expected key=value)')
+            print_help()
+            sys.exit(-1)
+        command, _, value = arg.partition('=')
+
         if command == 'help':
             print_help()
+            sys.exit(0)
         elif command == 'time':
             timer()
+            sys.exit(0)
         elif command == 'cpu_count':
             cpu_count = int(value)
             if 0 < cpu_count <= multiprocessing.cpu_count():
@@ -178,23 +219,31 @@ if __name__ == '__main__':
             else:
                 print('Invalid input. cpu_count must be greater than 0 and less than or equal to', multiprocessing.cpu_count())
                 sys.exit(-1)
-        elif command == 'verbose':
-            verbose = int(value)
-            if verbose in [0, 1]:
-                args['verbose'] = verbose
-            else:
-                print('Invalid input. verbose must be 0 (false) or 1 (true)')
-                sys.exit(-1)
+        elif command in ('verbose', 'unwrapped', 'nosave'):
+            args[command] = parse_flag(command, value)
         elif command == 'substring':
             args['substring'] = int(value)
         elif command == 'triedvalues':
-            args['triedvalues'] = value
+            pass  # kept for backwards compatibility; unused
         elif command == 'language':
-            args['language'] = value.lower()  # Convert language to lowercase
+            language = value.lower()
+            if language == 'random' or language in SUPPORTED_LANGUAGES:
+                args['language'] = language
+            else:
+                print('Invalid input. language must be one of:', ', '.join(SUPPORTED_LANGUAGES + ['random']))
+                sys.exit(-1)
         elif command == 'wordcount':
-            args['wordcount'] = int(value)
+            wordcount = int(value)
+            if wordcount in WORDCOUNT_TO_STRENGTH:
+                args['wordcount'] = wordcount
+            else:
+                print('Invalid input. wordcount must be one of:', sorted(WORDCOUNT_TO_STRENGTH))
+                sys.exit(-1)
         elif command == 'coin':
-            args['coin'] = value
+            if value.upper() != 'BTC':
+                print("Invalid input. Only coin='BTC' is currently supported")
+                sys.exit(-1)
+            args['coin'] = 'BTC'
         elif command == 'max_size':
             val = value.upper()
             if val.endswith('GB'):
@@ -205,13 +254,6 @@ if __name__ == '__main__':
                 args['max_size'] = int(val[:-2]) * 1024
             else:
                 args['max_size'] = int(val)
-        elif command == 'unwrapped':
-            unwrapped = int(value)
-            if unwrapped in [0, 1]:
-                args['unwrapped'] = unwrapped
-            else:
-                print('Invalid input. unwrapped must be 0 (Base58Check address) or 1 (raw hash160)')
-                sys.exit(-1)
         else:
             print('Invalid input:', command)
             print_help()
@@ -243,4 +285,4 @@ if __name__ == '__main__':
 
     lock = multiprocessing.Lock()
     for cpu in range(args['cpu_count']):
-        multiprocessing.Process(target = main, args = (database, args, lock)).start()
+        multiprocessing.Process(target=main, args=(database, args, lock)).start()
