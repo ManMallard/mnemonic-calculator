@@ -126,27 +126,29 @@ def print_help():
     print('''Plutus homepage: https://github.com/manmallard/mnemonic-calculator
 mnemonic-calculator QA support: https://github.com/manmallard/mnemonic-calculator/issues
 
-Speed test: 
-execute 'python3 menmonic-calculator.py time', the output will be the time it takes to bruteforce a single address in seconds
+Speed test:
+execute 'python3 mnemonic-calculator.py time=1', the output will be the time it takes to bruteforce a single address in seconds
 
-Quick start: run command 'python3 menmonic-calculator.py'
+Quick start: run command 'python3 mnemonic-calculator.py'
 
 By default this program runs with parameters:
-python3 menmonic-calculator.py verbose=0 substring=8
+python3 mnemonic-calculator.py verbose=0 substring=8 unwrapped=1
 
 verbose: must be 0 or 1. If 1, then every bitcoin address that gets bruteforced will be printed to the terminal. This has the potential to slow the program down. An input of 0 will not print anything to the terminal and the bruteforcing will work silently. By default verbose is 0.
 
-substring: to make the program memory efficient, the entire bitcoin address is not loaded from the database. Only the last <substring> characters are loaded. This significantly reduces the amount of RAM required to run the program. if you still get memory errors then try making this number smaller, by default it is set to 8. This opens us up to getting false positives (empty addresses mistaken as funded) with a probability of 1/(16^<substring>), however it does NOT leave us vulnerable to false negatives (funded addresses being mistaken as empty) so this is an acceptable compromise.
+substring: to make the program memory efficient, the entire bitcoin address is not loaded from the database. Only the last <substring> characters are loaded. This significantly reduces the amount of RAM required to run the program. if you still get memory errors then try making this number smaller, by default it is set to 8. This opens us up to getting false positives (empty addresses mistaken as funded) with a probability of roughly 1/(58^<substring>) for wrapped addresses or 1/(16^<substring>) for unwrapped hash160s, however it does NOT leave us vulnerable to false negatives (funded addresses being mistaken as empty) so this is an acceptable compromise.
 
 cpu_count: number of cores to run concurrently. More cores = more resource usage but faster bruteforcing. Omit this parameter to run with the maximum number of cores
 
-triedvalues: list of tried passphrases, default triedpassphrases.json in plutuspassphrase folder
+triedvalues: accepted for compatibility but currently unused
 
-language: language to pick words from, default is random, and will choose a random language every time it generates a passphrase, possible languages are: "chinese_simplified", "spanish", "portuguese", "korean", "italian", "japanese", "french", "english", "czech", "chinese_traditional"
+language: language to pick words from, default is english. Possible languages are: "chinese_simplified", "spanish", "portuguese", "korean", "italian", "japanese", "french", "english", "czech", "chinese_traditional"
 
-wordcount: specify mnemonic word count, default 24
+wordcount: accepted, but mnemonics are currently always generated with 256 bits of entropy (24 words)
 
-coin: default BTC
+coin: default BTC (only BTC is derived)
+
+max_size: stop once addresses.txt reaches this size. Plain bytes or a KB/MB/GB suffix, e.g. max_size=500MB. Default 0 = run forever.
 
 unwrapped: must be 0 or 1, default 1. If 1, the raw 20-byte hash160 (40 hex characters) is written to addresses.txt instead of the Base58Check P2PKH address, and the wrapping step is skipped. substring may then be 1-40. If 0, normal 1... addresses are written.''')
 
