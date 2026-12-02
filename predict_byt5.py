@@ -46,15 +46,25 @@ def main():
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     model.to(device)
 
+    def clean(line):
+        """Strip a leading 'N: ' index if present, so output.txt / output_84.txt
+        lines (e.g. '123: bc1q...') can be fed directly. The model was trained on
+        the bare address(es), not the number."""
+        line = line.strip()
+        head, sep, rest = line.partition(':')
+        if sep and head.strip().isdigit():
+            return rest.strip()
+        return line
+
     # Three input sources, in priority order: --file, then command-line args,
     # then stdin (so you can pipe a file in). All are "one query per line".
     if args.file:
         with open(args.file, encoding='utf-8') as f:
-            queries = [ln.strip() for ln in f if ln.strip()]
+            queries = [clean(ln) for ln in f if ln.strip()]
     elif args.query:
-        queries = [' '.join(args.query)]
+        queries = [clean(' '.join(args.query))]
     else:
-        queries = [ln.strip() for ln in sys.stdin if ln.strip()]
+        queries = [clean(ln) for ln in sys.stdin if ln.strip()]
 
     for q in queries:
         # Greedy/beam decode the mnemonic for this address. do_sample=False keeps
