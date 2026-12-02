@@ -99,6 +99,9 @@ Stop once `addresses.txt` reaches this size. Accepts plain bytes or a `KB`/`MB`/
 **nosave**: `0` or `1` (default `0`)  
 When `1`, generated mnemonic/address pairs are **not** written to `addresses.txt`. Nothing is written to disk except `mnemonic.txt`, and only when a match is confirmed. `max_size` has no effect with `nosave=1`.
 
+**split**: `0` or `1` (default `0`)  
+When `1`, instead of `addresses.txt` the program writes two numbered files: `input.txt` with the mnemonics and `output.txt` with their addresses. Line `N` of `input.txt` matches line `N` of `output.txt`. If `input.txt` already exists, numbering continues from its last index. With `split=1`, `max_size` applies to `output.txt`. Cannot be combined with `nosave=1`.
+
 **triedvalues**: accepted for backwards compatibility but unused.
 
 Arguments must be in `key=value` form; anything else prints the help text and exits. Invalid values (for example `wordcount=13`, `coin=ETH` or `nosave=2`) print an error and exit.
@@ -120,6 +123,20 @@ With `unwrapped=1`, the raw hash each address encodes is written instead:
 
 ```
 word1 word2 ... word24, d986ed01b7a22225a70edbf2ba7cfb63a15cb3aa, ...
+```
+
+With `split=1`, the same data is written to two numbered files instead:
+
+`input.txt`
+```
+1: word1 word2 ... word24
+2: word1 word2 ... word24
+```
+
+`output.txt`
+```
+1: 1LegacyAddress..., 3WrappedSegWit..., bc1qnativesegwit...
+2: 1LegacyAddress..., 3WrappedSegWit..., bc1qnativesegwit...
 ```
 
 If a funded address is confirmed, the following is appended to `mnemonic.txt` (the address is always written in its full encoded form):

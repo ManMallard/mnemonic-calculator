@@ -16,6 +16,8 @@ from mnemonic import Mnemonic
 from bip_utils import Bip39SeedGenerator
 
 DATABASE = r'database/11_13_2022/'
+SPLIT_INPUT_FILE = 'input.txt'  # split=1: numbered mnemonics
+SPLIT_OUTPUT_FILE = 'output.txt'  # split=1: matching numbered addresses
 
 SUPPORTED_LANGUAGES = [
     'chinese_simplified', 'chinese_traditional', 'czech', 'english',
@@ -254,11 +256,13 @@ def confirm_match(address):
     return False
 
 
-def main(database, args, lock):
+def main(database, args, lock, counter):
     """Worker loop: generate keys and check them against the database.
 
     lock is a single multiprocessing.Lock shared by every worker, so writes to
-    addresses.txt and mnemonic.txt from different processes never interleave.
+    addresses.txt, input.txt, output.txt and mnemonic.txt from different
+    processes never interleave. counter is a shared multiprocessing.Value
+    holding the last index written to input.txt/output.txt (split=1).
     """
     while True:
         passphrase, entries = generate_primary_key_and_address(
@@ -270,11 +274,24 @@ def main(database, args, lock):
                 print(entry['path'], entry['value'])
 
         if not args['nosave']:
+            values = ', '.join(e['value'] for e in entries)
             with lock:
-                with open('addresses.txt', 'a') as file:
-                    file.write(passphrase + ', ' + ', '.join(e['value'] for e in entries) + '\n')
+                if args['split']:
+                    # Same index on both lines, so line N of input.txt matches
+                    # line N of output.txt.
+                    counter.value += 1
+                    index = str(counter.value)
+                    with open(SPLIT_INPUT_FILE, 'a') as file:
+                        file.write(index + ': ' + passphrase + '\n')
+                    with open(SPLIT_OUTPUT_FILE, 'a') as file:
+                        file.write(index + ': ' + values + '\n')
+                    size_file = SPLIT_OUTPUT_FILE
+                else:
+                    with open('addresses.txt', 'a') as file:
+                        file.write(passphrase + ', ' + values + '\n')
+                    size_file = 'addresses.txt'
                 reached_max_size = (args['max_size'] > 0 and
-                                    os.path.getsize('addresses.txt') >= args['max_size'])
+                                    os.path.getsize(size_file) >= args['max_size'])
 
         for entry in entries:
             if entry['value'][-args['substring']:] not in database:
@@ -334,7 +351,22 @@ address_count: number of receive addresses (i = 0 .. address_count-1) to check o
 
 unwrapped: must be 0 or 1, default 0. If 0, normal addresses are written. If 1, the raw 20-byte hash (40 hex characters) each address encodes is written to addresses.txt instead, and the Base58Check/Bech32 wrapping step is skipped.
 
+split: must be 0 or 1, default 0. If 1, instead of addresses.txt the program writes two numbered files: input.txt ("N: word1 word2 ...") and output.txt ("N: address1, address2, ..."). Line N of input.txt matches line N of output.txt. If input.txt already exists, numbering continues from its last index. With split=1, max_size applies to output.txt.
+
 triedvalues: accepted for backwards compatibility but unused''')
+
+
+def last_split_index():
+    """Return the last index in input.txt, so a new split=1 run continues the numbering."""
+    if not os.path.exists(SPLIT_INPUT_FILE):
+        return 0
+    last = 0
+    with open(SPLIT_INPUT_FILE) as file:
+        for line in file:
+            head, sep, _ = line.partition(':')
+            if sep and head.strip().isdigit():
+                last = int(head)
+    return last
 
 
 def parse_flag(command, value):
@@ -356,6 +388,7 @@ if __name__ == '__main__':
         'max_size': 0,  # 0 = run forever; otherwise max addresses.txt size in bytes
         'unwrapped': 0,  # 0 = write Base58Check address; 1 = write raw hash160 hex
         'nosave': 0,  # 1 = do not write addresses.txt at all
+        'split': 0,  # 1 = write numbered input.txt/output.txt instead of addresses.txt
         'paths': ('44', '49', '84'),  # BIP purposes to derive
         'address_count': 1,  # receive addresses checked per path
     }
@@ -380,7 +413,7 @@ if __name__ == '__main__':
             else:
                 print('Invalid input. cpu_count must be greater than 0 and less than or equal to', multiprocessing.cpu_count())
                 sys.exit(-1)
-        elif command in ('verbose', 'unwrapped', 'nosave'):
+        elif command in ('verbose', 'unwrapped', 'nosave', 'split'):
             args[command] = parse_flag(command, value)
         elif command == 'substring':
             args['substring'] = int(value)
@@ -440,6 +473,10 @@ if __name__ == '__main__':
         print('Invalid input. substring must be between 1 and', max_substring)
         sys.exit(-1)
 
+    if args['split'] and args['nosave']:
+        print('Invalid input. split=1 and nosave=1 cannot be used together')
+        sys.exit(-1)
+
     print('reading database files...')
     database = set()
     for filename in os.listdir(DATABASE):
@@ -460,5 +497,9 @@ if __name__ == '__main__':
     print('processes spawned: ' + str(args['cpu_count']))
 
     lock = multiprocessing.Lock()
+    counter = multiprocessing.Value('Q', last_split_index() if args['split'] else 0, lock=False)
+    if args['split']:
+        print('writing ' + SPLIT_INPUT_FILE + ' and ' + SPLIT_OUTPUT_FILE +
+              ', starting at index ' + str(counter.value + 1))
     for cpu in range(args['cpu_count']):
-        multiprocessing.Process(target=main, args=(database, args, lock)).start()
+        multiprocessing.Process(target=main, args=(database, args, lock, counter)).start()
