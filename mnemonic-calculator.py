@@ -4,6 +4,7 @@
 
 import os
 import random
+import re
 import sys
 import time
 import binascii
@@ -256,6 +257,113 @@ def confirm_match(address):
     return False
 
 
+def database_lookup_key(address):
+    """Normalize an address for exact comparison against a database entry.
+
+    Base58Check addresses are case sensitive, so they are compared as-is.
+    Bech32 addresses are case insensitive, so they are compared lowercased.
+    """
+    return address.lower() if address[:3].lower() == 'bc1' else address
+
+
+def verify_keys(token):
+    """Return the database entries a token from a verifyaddress file could match.
+
+    A full address matches itself. A raw 20-byte hash160 (40 hex characters,
+    as written with unwrapped=1) matches all three addresses it can encode:
+    1... (p2pkh), 3... (p2sh-p2wpkh) and bc1q... (p2wpkh).
+    Returns None if the token is not a supported address or a hash160.
+    """
+    if len(token) == 40 and re.fullmatch(r'[0-9a-fA-F]{40}', token):
+        hash160_hex = token.lower()
+        return [database_lookup_key(wrap_address(hash160_hex, address_type))
+                for address_type in ('p2pkh', 'p2sh-p2wpkh', 'p2wpkh')]
+    # Bech32 is case insensitive, so an uppercase BC1Q... address is valid.
+    candidate = database_lookup_key(token)
+    if is_supported_address(candidate) and database_entry_to_hash(candidate) is not None:
+        return [candidate]
+    return None
+
+
+def load_verify_targets(path):
+    """Read the addresses to verify out of a file, line by line.
+
+    Every line is split on commas and whitespace, so a plain list of addresses,
+    an addresses.txt line ("word1 ... word24, 1Addr, 3Addr, bc1qAddr") and a
+    numbered output.txt line ("7: 1Addr, 3Addr") all work. Anything after a '#'
+    is treated as a comment. Tokens that are not addresses or hash160s - the
+    mnemonic words and line numbers - are skipped, except ones that look like
+    an address but fail to decode, which are reported as invalid.
+
+    Returns (targets, lookup, invalid):
+      targets - the addresses found, deduplicated, in file order
+      lookup  - database entry -> list of targets it would confirm
+      invalid - address-shaped tokens that are malformed or unsupported
+    """
+    targets, lookup, invalid, seen = [], {}, [], set()
+    with open(path) as file:
+        for line in file:
+            for token in re.split(r'[,\s]+', line.split('#', 1)[0].strip()):
+                if not token or token in seen:
+                    continue
+                keys = verify_keys(token)
+                if keys is None:
+                    # Flag only tokens meant to be addresses (bad checksum,
+                    # Taproot, altcoin...); mnemonic words are just skipped.
+                    if len(token) > 25 and (token[0] in '13' or token[:3].lower() == 'bc1'):
+                        seen.add(token)
+                        invalid.append(token)
+                    continue
+                seen.add(token)
+                targets.append(token)
+                for key in keys:
+                    lookup.setdefault(key, []).append(token)
+    return targets, lookup, invalid
+
+
+def verify_address_file(path):
+    """Check every address in a file against the database, line by line.
+
+    The database is streamed once rather than loaded into memory, so this works
+    on the full address list regardless of its size. Prints one line per
+    address and a summary. Returns the number of addresses found.
+    """
+    if not os.path.isfile(path):
+        print('Invalid input. verifyaddress file not found:', path)
+        sys.exit(-1)
+
+    targets, lookup, invalid = load_verify_targets(path)
+    for token in invalid:
+        print('skipping unsupported or malformed address:', token)
+    if not targets:
+        print('No addresses to verify in', path)
+        return 0
+
+    print('verifying ' + str(len(targets)) + ' address(es) from ' + path +
+          ' against ' + DATABASE + '...')
+    found = {}
+    for filename in sorted(os.listdir(DATABASE)):
+        with open(DATABASE + filename) as file:
+            for line in file:
+                entry = line.strip()
+                if not entry:
+                    continue
+                for token in lookup.get(database_lookup_key(entry), ()):
+                    found.setdefault(token, (entry, filename))
+        if len(found) == len(targets):
+            break  # every address accounted for, no need to read the rest
+
+    for token in targets:
+        if token in found:
+            entry, filename = found[token]
+            extra = ' (as ' + entry + ')' if entry != token else ''
+            print(token, '- FOUND in', filename + extra)
+        else:
+            print(token, '- not in database')
+    print(str(len(found)) + ' of ' + str(len(targets)) + ' address(es) found')
+    return len(found)
+
+
 def main(database, args, lock, counter):
     """Worker loop: generate keys and check them against the database.
 
@@ -325,6 +433,9 @@ mnemonic-calculator QA support: https://github.com/manmallard/mnemonic-calculato
 
 Speed test:
 execute 'python3 mnemonic-calculator.py time=1', the output will be the time it takes to bruteforce a single address in seconds
+
+Verify addresses from a file:
+execute 'python3 mnemonic-calculator.py verifyaddress=myaddresses.txt' to read that file line by line and report, for each address in it, whether it appears in the database. Every line is split on commas and whitespace, so a plain list of addresses works, as do addresses.txt and output.txt produced by this program; mnemonic words and line numbers are ignored and anything after a '#' is a comment. 1..., 3... and bc1q... addresses are accepted, as are raw 40-character hash160s (unwrapped=1 output), which are checked against all three addresses they can encode. The database is streamed instead of loaded into memory, so this works on a database of any size. The program exits when it is done.
 
 Quick start: run command 'python3 mnemonic-calculator.py'
 
@@ -407,6 +518,12 @@ if __name__ == '__main__':
             sys.exit(0)
         elif command == 'time':
             timer()
+            sys.exit(0)
+        elif command == 'verifyaddress':
+            if not value:
+                print('Invalid input. verifyaddress must be a file path, e.g. verifyaddress=myaddresses.txt')
+                sys.exit(-1)
+            verify_address_file(value)
             sys.exit(0)
         elif command == 'cpu_count':
             cpu_count = int(value)
